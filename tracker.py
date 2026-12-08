@@ -530,7 +530,7 @@ def main():
                     client.publish(belle_device_id + "/attributes", json.dumps(payload))
                     client.publish(belle_device_id + "/speed", speed_knots)
                     client.publish(belle_device_id + "/speedmph", speed_mph)
-                    client.publish(belle_device_id + "/course", res["course"])
+                    client.publish(belle_device_id + "/course", to_float(res["course"]))
                     client.publish(belle_device_id + "/distance", distance)
 
                     last_pos = current_pos

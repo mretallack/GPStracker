@@ -13,6 +13,7 @@ from tracker import (
     classify_charging,
     build_discovery_configs,
     convert_speed,
+    to_float,
 )
 
 
@@ -65,6 +66,23 @@ def test_convert_speed_knots_to_mph():
     knots, mph = convert_speed("3.60")
     assert knots == pytest.approx(3.60)
     assert mph == pytest.approx(4.142808)
+
+
+def test_blank_course_publishes_zero():
+    """Course follows the same rule: a blank field publishes 0, never empty.
+
+    No blank-course report has been seen in traffic yet. This line is the
+    observed 17:09 payload with the course field (GPRMC index 8) emptied, so
+    the handling is locked down before it happens live.
+    """
+    msg = ("#862255061986441#MT710#0000#TOWED#1\r\n"
+           "#4151$GPRMC,170951.00,A,5040.6881,N,00213.9849,W,3.60,,081226,,,A*42\r\n##")
+    res = parse_line(msg)
+
+    assert res["status"] == "A"
+    assert res["speed"] == "3.60"      # the fix itself is intact
+    assert res["course"] == ""         # ...but there is no course
+    assert to_float(res["course"]) == 0.0
 
 
 def test_gps_second_sample_longitude_west():
