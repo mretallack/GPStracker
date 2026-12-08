@@ -12,6 +12,8 @@ from tracker import (
     parse_battery_voltage,
     classify_charging,
     build_discovery_configs,
+    convert_speed,
+    to_float,
 )
 
 
@@ -33,6 +35,54 @@ def test_gps_valid_fix():
     assert res["course"] == "5.50"
     assert res["timestamp"] == "211026120953.00"  # DDMMYY + hhmmss.ss
     assert res["charging"] is None  # TOWED says nothing about charging
+
+
+def test_gps_valid_fix_blank_speed_publishes_zero():
+    """A valid 'A' fix with an empty speed field (report of 2026-12-08 17:09).
+
+    The device sent `belletracker/speed` as an EMPTY payload, so Home Assistant
+    kept showing the previous value (3.60 kn) while `speedmph` said 0. Blank
+    fields must resolve to 0.0.
+    """
+    msg = ("#862255061986441#MT710#0000#TOWED#1\r\n"
+           "#4151$GPRMC,170951.00,A,5040.6881,N,00213.9849,W,,294.30,081226,,,A*42\r\n##")
+    res = parse_line(msg)
+
+    assert res["status"] == "A"
+    assert res["speed"] == ""          # the device really does send it empty
+    assert res["course"] == "294.30"   # ...while the rest of the fix is intact
+
+    knots, mph = convert_speed(res["speed"])
+    assert knots == 0.0
+    assert mph == 0.0
+
+
+def test_convert_speed_blank_and_missing_are_zero():
+    for blank in ("", None, "  "):
+        assert convert_speed(blank) == (0.0, 0.0)
+
+
+def test_convert_speed_knots_to_mph():
+    knots, mph = convert_speed("3.60")
+    assert knots == pytest.approx(3.60)
+    assert mph == pytest.approx(4.142808)
+
+
+def test_blank_course_publishes_zero():
+    """Course follows the same rule: a blank field publishes 0, never empty.
+
+    No blank-course report has been seen in traffic yet. This line is the
+    observed 17:09 payload with the course field (GPRMC index 8) emptied, so
+    the handling is locked down before it happens live.
+    """
+    msg = ("#862255061986441#MT710#0000#TOWED#1\r\n"
+           "#4151$GPRMC,170951.00,A,5040.6881,N,00213.9849,W,3.60,,081226,,,A*42\r\n##")
+    res = parse_line(msg)
+
+    assert res["status"] == "A"
+    assert res["speed"] == "3.60"      # the fix itself is intact
+    assert res["course"] == ""         # ...but there is no course
+    assert to_float(res["course"]) == 0.0
 
 
 def test_gps_second_sample_longitude_west():

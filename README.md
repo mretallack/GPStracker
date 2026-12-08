@@ -70,6 +70,10 @@ Entities created:
 
 Battery percentage is scaled from voltage (3.59 V = 0 %, 4.19 V = 100 %).
 
+A device field the MT710 leaves blank is published as `0`, never as an empty
+payload: Home Assistant ignores an empty payload and would keep showing the
+previous, stale value.
+
 # Setup
 
 Configure the tracker (serial) using `config.py` and `config.yaml`, then run the
