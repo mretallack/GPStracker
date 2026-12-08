@@ -41,6 +41,25 @@ test_cases = [
 ]
 
 
+def to_float(value, default=0.0):
+    """Best-effort float for a device field the MT710 may leave blank."""
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def convert_speed(speed_knots):
+    """Return (knots, mph) for a raw $GPRMC speed field.
+
+    The field is empty when the device has no speed reading. That must become
+    0.0, never an empty MQTT payload: Home Assistant ignores an empty payload
+    and keeps showing the previous, stale value.
+    """
+    knots = to_float(speed_knots)
+    return knots, knots * 1.15078
+
+
 def convert_latitude(lat_ddmm_mmmm):
     # Extract degrees and minutes from the input string
     degrees = int(lat_ddmm_mmmm[:2])
@@ -502,16 +521,14 @@ def main():
                     }
                     print("Sending location update...")
 
-                    speed_mph = 0
-                    if len(res["speed"]) > 0:
-                        speed_mph = float(res["speed"]) * 1.15078
+                    speed_knots, speed_mph = convert_speed(res["speed"])
 
                     distance = 0
                     if last_pos is not None and ((datetime.now() - last_pos_time).total_seconds() < 600):
                         distance = geopy.distance.geodesic(last_pos, current_pos).km
 
                     client.publish(belle_device_id + "/attributes", json.dumps(payload))
-                    client.publish(belle_device_id + "/speed", res["speed"])
+                    client.publish(belle_device_id + "/speed", speed_knots)
                     client.publish(belle_device_id + "/speedmph", speed_mph)
                     client.publish(belle_device_id + "/course", res["course"])
                     client.publish(belle_device_id + "/distance", distance)
