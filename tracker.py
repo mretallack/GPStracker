@@ -380,6 +380,19 @@ def build_discovery_configs(imei):
         },
     ))
 
+    # distance since the previous fix (km) -- feeds the "distance sum" helper
+    configs.append((
+        f"{HA_PREFIX}/sensor/{base}_distance/config",
+        {
+            "name": "Distance",
+            "unique_id": f"{base}_distance",
+            "state_topic": f"{base}/distance",
+            "unit_of_measurement": "km",
+            "state_class": "measurement",
+            "device": dev,
+        },
+    ))
+
     # report event status (TOWED / HT / AUTO / PLUG / UNPLUG ...)
     configs.append((
         f"{HA_PREFIX}/sensor/{base}_event/config",

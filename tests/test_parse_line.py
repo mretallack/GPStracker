@@ -157,3 +157,13 @@ def test_charging_binary_sensor_config():
     assert cfg["device_class"] == "battery_charging"
     assert cfg["payload_on"] == "ON"
     assert cfg["payload_off"] == "OFF"
+
+
+def test_distance_sensor_config():
+    """Distance feeds the Home Assistant "distance sum" helper."""
+    configs = dict(build_discovery_configs("862255061986441"))
+    topic = "homeassistant/sensor/belletracker_distance/config"
+    assert topic in configs
+    cfg = configs[topic]
+    assert cfg["state_topic"] == "belletracker/distance"
+    assert cfg["unit_of_measurement"] == "km"

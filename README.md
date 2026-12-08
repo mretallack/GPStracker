@@ -64,6 +64,7 @@ Entities created:
 | Battery voltage | `sensor` (`voltage`, V) | `belletracker/batteryVoltage` |
 | Speed | `sensor` (`speed`, mph) | `belletracker/speedmph` |
 | Course | `sensor` (°) | `belletracker/course` |
+| Distance | `sensor` (km) | `belletracker/distance` |
 | Report event | `sensor` | `belletracker/reportEventStatus` |
 | WiFi RSSI | `sensor` (`signal_strength`, dBm) | `belletracker/rssi` |
 
