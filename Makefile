@@ -1,4 +1,4 @@
-PYTHON=python3.11
+PYTHON=python3
 
 run: venv/bin/activate
 	. venv/bin/activate && ${PYTHON} -u tracker.py

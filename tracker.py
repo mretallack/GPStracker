@@ -11,7 +11,7 @@ belle_device_id = "belletracker"
 trackername = "Belle Tracker"
 
 # MQTT broker
-MQTT_HOST = "retallack.org.uk"
+MQTT_HOST = "mqtt.retallack.org.uk"
 MQTT_PORT = 1883
 
 # Home Assistant discovery prefix (default)
