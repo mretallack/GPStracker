@@ -17,6 +17,28 @@ The protocol and user manual PDFs are in `docs/`.
   `config.yaml.template`).
 - `tracker.py` — the UDP server. Listens on port `7700`, parses each report and
   publishes to MQTT.
+- `nce.py` — read-only client for the 1NCE Management API, used to poll the
+  SIM's network state and data allowance (see **SIM polling** below).
+
+# Configuration
+
+Settings live in `config.yaml`, which is gitignored — it holds the device
+password and the 1NCE client secret.
+
+Two programs read it, and they read different keys:
+
+| Reader | Keys |
+|---|---|
+| `config.py` (serial setup) | `password`, `apn`, `protocol`, `host`, `port`, `mode`, `activeInterval`, `inactiveInterval` |
+| `tracker.py` (the service) | `server`, `mqtt`, `device`, `nce` |
+
+The top-level `host` and `port` are the **device's** target — what `config.py`
+writes to the MT710. The tracker's own listen address is `server.bind` and
+`server.port`. They are usually the same port but mean different things, so
+they are kept apart.
+
+`tracker.py` falls back to built-in defaults when `config.yaml` is missing or
+a key is absent, so it can start without one.
 
 # What the server handles
 
@@ -74,12 +96,46 @@ A device field the MT710 leaves blank is published as `0`, never as an empty
 payload: Home Assistant ignores an empty payload and would keep showing the
 previous, stale value.
 
+## SIM polling (1NCE API)
+
+The NB-IoT SIM's state does not come from the device: it is polled from the
+1NCE Management API and published on the same MQTT device. These entities are
+announced at startup, so they do not wait for the device's first report.
+
+| Entity | Topic (state) |
+|---|---|
+| SIM status | `belletracker/simStatus` |
+| SIM operator | `belletracker/simOperator` |
+| SIM country | `belletracker/simCountry` |
+| SIM network | `belletracker/simNetwork` |
+| SIM traffic limit | `belletracker/simTrafficLimit` |
+| SIM quota status | `belletracker/simQuotaStatus` |
+| SIM cell | `belletracker/simCell` (attributes `belletracker/simAttributes`) |
+| SIM last seen | `belletracker/simLastSeen` |
+| Data left | `belletracker/simDataLeft` (MB) |
+| Data used | `belletracker/simDataUsed` (MB) |
+| Data total | `belletracker/simDataTotal` (MB, attributes `belletracker/simQuotaAttributes`) |
+| IMEI, MSISDN | `belletracker/simImei`, `belletracker/simMsisdn` (diagnostic) |
+
+Polling is off unless `nce.client_id` and `nce.client_secret` are set in
+`config.yaml`. When they are missing the tracker says so at startup and
+carries on serving device reports. Status is polled every
+`nce.status_seconds` (default 300) and the data allowance every
+`nce.quota_seconds` (default 3600), because the quota only moves when the
+SIM transfers data.
+
+Note the API's shapes, which the old Home Assistant rest sensors got wrong:
+the status field is an object (`{"description": "ONLINE"}`), not a string, and
+the packet contexts are `pdp_contexts`, an array.
+
 # Setup
 
 Configure the tracker (serial) using `config.py` and `config.yaml`, then run the
 server:
 
 ```bash
+cp config.yaml.template config.yaml   # then fill it in
+chmod 600 config.yaml                 # it holds the device password and API secret
 python3 -m venv venv
 ./venv/bin/pip install -r requirements.txt
 ./venv/bin/python tracker.py

@@ -1,9 +1,45 @@
-password: 
+# ---------------------------------------------------------------------------
+# GPStracker configuration template.
+#
+# Copy to config.yaml and fill in. config.yaml is gitignored, because it
+# holds the device password and the 1NCE client secret.
+#
+# config.py (serial setup tool) reads the DEVICE keys.
+# tracker.py (the service) reads the SERVICE keys.
+# ---------------------------------------------------------------------------
+
+# ---- MT710 device (written over serial by config.py) ----------------------
+password:
 apn: ""
 protocol: UDP/TCP
-host: 
-port: 
+host:
+port:
 
 mode: 1
 activeInterval: 10
 inactiveInterval: 20
+
+# ---- tracker service (read by tracker.py) --------------------------------
+server:
+  bind: 0.0.0.0
+  port: 7700
+
+mqtt:
+  host:
+  port: 1883
+  keepalive: 60
+  discovery_prefix: homeassistant
+
+device:
+  id: belletracker
+  name: Belle Tracker
+
+# ---- 1NCE Management API (NB-IoT SIM) ------------------------------------
+# Leave client_id/client_secret empty to disable SIM polling.
+nce:
+  base_url: https://api.1nce.com/management-api
+  client_id: ""
+  client_secret: ""
+  iccid: ""
+  status_seconds: 300
+  quota_seconds: 3600

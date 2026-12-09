@@ -1,21 +1,69 @@
-import socket
-import paho.mqtt.client as mqtt
+import copy
 import json
-import geopy.distance
+import os
+import socket
+import threading
+import time
 from datetime import datetime
 
-HOST = "0.0.0.0"
-PORT = 7700
+import geopy.distance
+import paho.mqtt.client as mqtt
+import yaml
 
-belle_device_id = "belletracker"
-trackername = "Belle Tracker"
+import nce
 
-# MQTT broker
-MQTT_HOST = "mqtt.retallack.org.uk"
-MQTT_PORT = 1883
+CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.yaml")
 
-# Home Assistant discovery prefix (default)
-HA_PREFIX = "homeassistant"
+# Used when config.yaml is absent or a key is missing, so the service always
+# has something sane to start from. config.py ignores these blocks.
+DEFAULTS = {
+    "server": {"bind": "0.0.0.0", "port": 7700},
+    "mqtt": {
+        "host": "mqtt.retallack.org.uk",
+        "port": 1883,
+        "keepalive": 60,
+        "discovery_prefix": "homeassistant",
+    },
+    "device": {"id": "belletracker", "name": "Belle Tracker"},
+    "nce": {
+        "base_url": "https://api.1nce.com/management-api",
+        "client_id": "",
+        "client_secret": "",
+        "iccid": "",
+        "status_seconds": 300,
+        "quota_seconds": 3600,
+    },
+}
+
+
+def load_config(path=CONFIG_PATH):
+    """Load config.yaml, merged over DEFAULTS.
+
+    A missing file is not fatal: the tracker still serves device reports on
+    the default bind port and MQTT broker. Only the 1NCE polling is skipped,
+    because that needs credentials.
+    """
+    config = copy.deepcopy(DEFAULTS)
+    if not os.path.exists(path):
+        print(f"Config {path} not found; using built-in defaults")
+        return config
+
+    with open(path) as handle:
+        loaded = yaml.safe_load(handle) or {}
+
+    for section, values in loaded.items():
+        if isinstance(values, dict) and isinstance(config.get(section), dict):
+            config[section].update(values)
+        else:
+            config[section] = values
+    return config
+
+
+CONFIG = load_config()
+
+belle_device_id = CONFIG["device"]["id"]
+trackername = CONFIG["device"]["name"]
+HA_PREFIX = CONFIG["mqtt"]["discovery_prefix"]
 
 # Report Event Status values observed in real traffic (see docs/notes).
 # Charging-related states drive the "charging" binary sensor.
@@ -313,15 +361,23 @@ def parse_line(data_string):
 # https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery
 # ---------------------------------------------------------------------------
 
-def _device_block(imei):
-    """Shared device block so all entities group under one HA device."""
-    return {
+def _device_block(imei=None):
+    """Shared device block so all entities group under one HA device.
+
+    serial_number is optional: the SIM entities are polled from the 1NCE API
+    and are published before the device has sent its first report, so they
+    carry no IMEI. Home Assistant groups by identifiers, so they still land
+    on the same device as the packet-driven entities.
+    """
+    block = {
         "identifiers": [belle_device_id],
         "name": trackername,
         "manufacturer": "Mictrack",
         "model": "MT710",
-        "serial_number": imei,
     }
+    if imei:
+        block["serial_number"] = imei
+    return block
 
 
 def build_discovery_configs(imei):
@@ -456,6 +512,165 @@ def build_discovery_configs(imei):
     return configs
 
 
+def build_nce_discovery_configs():
+    """Discovery for the 1NCE SIM entities, grouped on the same HA device.
+
+    These come from the 1NCE API rather than from the device, so they are
+    published at startup and do not wait for a UDP report. Names matter: the
+    Home Assistant entity id is built from the device name plus the entity
+    name, so "Data left" becomes sensor.belle_tracker_data_left.
+    """
+    dev = _device_block()
+    base = belle_device_id
+    configs = []
+
+    def add(key, name, **extra):
+        payload = {
+            "name": name,
+            "unique_id": f"{base}_{key}",
+            "state_topic": f"{base}/{key}",
+            "device": dev,
+        }
+        payload.update(extra)
+        configs.append((f"{HA_PREFIX}/sensor/{base}_{key}/config", payload))
+
+    add("simStatus", "SIM status", icon="mdi:sim")
+    add("simOperator", "SIM operator", icon="mdi:radio-tower")
+    add("simCountry", "SIM country", icon="mdi:earth")
+    add("simNetwork", "SIM network", icon="mdi:signal")
+    add("simTrafficLimit", "SIM traffic limit", icon="mdi:speedometer")
+    add("simQuotaStatus", "SIM quota status", icon="mdi:database-alert")
+    add("simCell", "SIM cell", icon="mdi:cell-tower",
+        json_attributes_topic=f"{base}/simAttributes")
+    add("simLastSeen", "SIM last seen", device_class="timestamp",
+        icon="mdi:clock-outline")
+    add("simDataLeft", "Data left", unit_of_measurement="MB",
+        device_class="data_size", state_class="measurement", icon="mdi:sim")
+    add("simDataUsed", "Data used", unit_of_measurement="MB",
+        device_class="data_size", state_class="measurement", icon="mdi:chart-donut")
+    add("simDataTotal", "Data total", unit_of_measurement="MB",
+        device_class="data_size", state_class="total", icon="mdi:database",
+        json_attributes_topic=f"{base}/simQuotaAttributes")
+    add("simImei", "IMEI", entity_category="diagnostic", icon="mdi:identifier")
+    add("simMsisdn", "MSISDN", entity_category="diagnostic", icon="mdi:phone")
+
+    return configs
+
+
+def publish_nce_discovery(client):
+    for topic, payload in build_nce_discovery_configs():
+        publish(client, topic, json.dumps(payload), retain=True)
+
+
+def publish_sim_status(client, payload):
+    """Publish network state, operator and cell for the SIM."""
+    base = belle_device_id
+    publish(client, f"{base}/simStatus", nce.status_description(payload))
+    publish(client, f"{base}/simOperator", nce.operator_name(payload))
+    publish(client, f"{base}/simCountry", nce.country_name(payload))
+    publish(client, f"{base}/simNetwork", nce.network_type(payload))
+    publish(client, f"{base}/simTrafficLimit", nce.traffic_limit_state(payload))
+    publish(client, f"{base}/simCell", nce.cell_id(payload))
+    publish(client, f"{base}/simLastSeen", nce.last_seen(payload))
+    publish(client, f"{base}/simAttributes", json.dumps(nce.cell_attributes(payload)))
+
+
+def publish_sim_details(client, api):
+    """Publish the once-per-run SIM record: IMEI, MSISDN, quota state."""
+    base = belle_device_id
+    record = api.sim()
+    publish(client, f"{base}/simImei", record.get("imei", ""))
+    publish(client, f"{base}/simMsisdn", record.get("msisdn", ""))
+    publish(client, f"{base}/simQuotaStatus", nce.quota_status(record))
+    return record
+
+
+def publish_sim_quota(client, payload):
+    """Publish the data allowance: left, used, total, plus the detail."""
+    base = belle_device_id
+    publish(client, f"{base}/simDataLeft", nce.data_left_mb(payload))
+    publish(client, f"{base}/simDataUsed", nce.data_used_mb(payload))
+    publish(client, f"{base}/simDataTotal", nce.data_total_mb(payload))
+    publish(client, f"{base}/simQuotaAttributes", json.dumps(nce.quota_attributes(payload)))
+
+
+def nce_poll_loop(client, cfg):
+    """Poll the 1NCE SIM API and publish retained state.
+
+    Runs on its own thread, because the main loop blocks on recvfrom. Status
+    is polled often (network state moves); the data quota rarely, because it
+    only changes when the SIM transfers data. One failed poll never kills the
+    thread, and never stops the other poll.
+    """
+    api = nce.NCEClient(
+        base_url=cfg["base_url"],
+        client_id=cfg["client_id"],
+        client_secret=cfg["client_secret"],
+        iccid=cfg["iccid"],
+    )
+    status_seconds = max(30, int(cfg["status_seconds"]))
+    quota_seconds = max(status_seconds, int(cfg["quota_seconds"]))
+
+    discovery_sent = False
+    details_sent = False
+    next_status = 0.0
+    next_quota = 0.0
+
+    while True:
+        now = time.monotonic()
+
+        if not discovery_sent:
+            publish_nce_discovery(client)
+            discovery_sent = True
+
+        if not details_sent:
+            try:
+                publish_sim_details(client, api)
+                details_sent = True
+            except Exception as err:
+                print(f"1NCE SIM details failed: {err}")
+
+        if now >= next_status:
+            try:
+                publish_sim_status(client, api.status())
+            except Exception as err:
+                print(f"1NCE status poll failed: {err}")
+            next_status = time.monotonic() + status_seconds
+
+        if now >= next_quota:
+            try:
+                publish_sim_quota(client, api.quota())
+            except Exception as err:
+                print(f"1NCE quota poll failed: {err}")
+            next_quota = time.monotonic() + quota_seconds
+
+        # Wake at most every 60s, so a config change or a recovery is prompt.
+        time.sleep(min(60, max(5, next_status - time.monotonic())))
+
+
+def start_nce_poller(client):
+    """Start SIM polling in the background, when it is configured.
+
+    Without credentials there is nothing to poll, so say so once and carry on
+    serving device reports on the UDP socket.
+    """
+    cfg = CONFIG["nce"]
+    missing = [key for key in ("client_id", "client_secret", "iccid") if not cfg.get(key)]
+    if missing:
+        print(
+            "1NCE SIM polling is OFF: "
+            f"set {', '.join('nce.' + key for key in missing)} in config.yaml to enable it"
+        )
+        return None
+
+    thread = threading.Thread(
+        target=nce_poll_loop, args=(client, cfg), name="nce-poll", daemon=True
+    )
+    thread.start()
+    print(f"1NCE SIM polling started (status every {cfg['status_seconds']}s)")
+    return thread
+
+
 def publish_discovery(client, imei):
     for topic, payload in build_discovery_configs(imei):
         publish(client, topic, json.dumps(payload), retain=True)
@@ -465,8 +680,14 @@ def main():
     print("Starting Tracker")
 
     client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
-    client.connect(MQTT_HOST, MQTT_PORT, 60)
+    client.connect(
+        CONFIG["mqtt"]["host"],
+        CONFIG["mqtt"]["port"],
+        CONFIG["mqtt"]["keepalive"],
+    )
     client.loop_start()
+
+    start_nce_poller(client)
 
     discovery_sent = False
     last_pos = None
@@ -474,7 +695,7 @@ def main():
 
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
         s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        s.bind((HOST, PORT))
+        s.bind((CONFIG["server"]["bind"], CONFIG["server"]["port"]))
 
         while True:
             print("Waiting for incomming message")
