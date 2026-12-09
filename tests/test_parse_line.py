@@ -10,6 +10,7 @@ from tracker import (
     parse_line,
     parse_wifi,
     parse_battery_voltage,
+    battery_percent,
     classify_charging,
     build_discovery_configs,
     convert_speed,
@@ -162,6 +163,42 @@ def test_parse_battery_voltage():
     assert parse_battery_voltage("3897") == pytest.approx(3.897)
     assert parse_battery_voltage("4200") == pytest.approx(4.200)
     assert parse_battery_voltage("38") == pytest.approx(3.8)
+
+
+# --- battery percentage ----------------------------------------------------
+
+def test_battery_percent_rounds_instead_of_truncating():
+    """4.154 V is 94 %, but the float lands at 93.99999999999993.
+
+    int() published 93, one below the truth. Every pack voltage that lands
+    just under a whole number was affected.
+    """
+    assert battery_percent(4.154) == 94
+    assert battery_percent(4.104) == 86
+
+
+def test_battery_percent_at_the_limits():
+    assert battery_percent(3.59) == 0
+    assert battery_percent(4.19) == 100
+
+
+def test_battery_percent_clamps_outside_the_range():
+    assert battery_percent(3.0) == 0
+    assert battery_percent(4.5) == 100
+
+
+def test_battery_percent_is_whole():
+    assert isinstance(battery_percent(4.0), int)
+
+
+def test_battery_percent_survives_missing_and_blank_values():
+    assert battery_percent(None) == 0
+    assert battery_percent("") == 0
+    assert battery_percent("not a voltage") == 0
+
+
+def test_battery_percent_accepts_a_numeric_string():
+    assert battery_percent("4.154") == 94
 
 
 def test_classify_charging():

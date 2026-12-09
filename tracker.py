@@ -153,6 +153,22 @@ def parse_battery_voltage(raw):
     return float(raw) / 10
 
 
+def battery_percent(voltage, lower_limit=3.59, upper_limit=4.19):
+    """Battery percentage from voltage, clamped to 0-100.
+
+    3.59 V is 0 % and 4.19 V is 100 %. Rounded, not truncated: the old int()
+    call turned 4.154 V into 93 % when the true value is 94 %, because the
+    float lands at 93.99999999999993.
+    """
+    try:
+        volts = float(voltage)
+    except (TypeError, ValueError):
+        return 0
+    span = upper_limit - lower_limit
+    percent = (volts - lower_limit) / span * 100
+    return int(round(min(100.0, max(0.0, percent))))
+
+
 def parse_wifi(post_wifi):
     """Parse a $WIFI body.
 
@@ -734,15 +750,11 @@ def main():
                     publish(client, belle_device_id + "/charging", "OFF")
 
                 # battery percent (3.59V = 0%, 4.19V = 100%)
-                lower_limit = 3.59
-                upper_limit = 4.19
-                battery_percent = float(res["batteryVoltage"]) - lower_limit
-                if battery_percent < 0:
-                    battery_percent = 0
-                battery_percent = (battery_percent / (upper_limit - lower_limit)) * 100
-                if battery_percent > 100:
-                    battery_percent = 100
-                publish(client, belle_device_id + "/batteryPercent", int(battery_percent))
+                publish(
+                    client,
+                    belle_device_id + "/batteryPercent",
+                    battery_percent(res["batteryVoltage"]),
+                )
 
                 publish(client, belle_device_id + "/timestamp", res["timestamp"])
 
