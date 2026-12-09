@@ -60,6 +60,21 @@ def convert_speed(speed_knots):
     return knots, knots * 1.15078
 
 
+def publish(client, topic, payload, retain=True):
+    """Publish a tracker topic, retained by default.
+
+    Retained state is what lets Home Assistant survive a restart. An unretained
+    topic leaves HA with nothing to read back, so every tracker entity returns
+    blank ("unknown"/"unavailable") and stays that way until the MT710 sends its
+    next report -- which for a parked, idle device can be a long time. The
+    broker must therefore hold the last known telemetry and position for us.
+
+    The device's own reports drive everything else here, and they are
+    infrequent, so last-known-good is far more useful than nothing.
+    """
+    client.publish(topic, payload, retain=retain)
+
+
 def convert_latitude(lat_ddmm_mmmm):
     # Extract degrees and minutes from the input string
     degrees = int(lat_ddmm_mmmm[:2])
@@ -443,7 +458,7 @@ def build_discovery_configs(imei):
 
 def publish_discovery(client, imei):
     for topic, payload in build_discovery_configs(imei):
-        client.publish(topic, json.dumps(payload), retain=True)
+        publish(client, topic, json.dumps(payload), retain=True)
 
 
 def main():
@@ -485,17 +500,17 @@ def main():
                     discovery_sent = True
 
                 # Always-available telemetry (present on GPS and WiFi reports)
-                client.publish(belle_device_id + "/imei", res["IMEI"])
-                client.publish(belle_device_id + "/reportEventStatus", res["ReportEventStatus"])
-                client.publish(belle_device_id + "/reportIntervalTime", res["ReportIntervalTime"])
-                client.publish(belle_device_id + "/reportType", res["report_type"])
-                client.publish(belle_device_id + "/batteryVoltage", res["batteryVoltage"])
+                publish(client, belle_device_id + "/imei", res["IMEI"])
+                publish(client, belle_device_id + "/reportEventStatus", res["ReportEventStatus"])
+                publish(client, belle_device_id + "/reportIntervalTime", res["ReportIntervalTime"])
+                publish(client, belle_device_id + "/reportType", res["report_type"])
+                publish(client, belle_device_id + "/batteryVoltage", res["batteryVoltage"])
 
                 # charging binary sensor (only publish when the event tells us)
                 if res["charging"] is True:
-                    client.publish(belle_device_id + "/charging", "ON")
+                    publish(client, belle_device_id + "/charging", "ON")
                 elif res["charging"] is False:
-                    client.publish(belle_device_id + "/charging", "OFF")
+                    publish(client, belle_device_id + "/charging", "OFF")
 
                 # battery percent (3.59V = 0%, 4.19V = 100%)
                 lower_limit = 3.59
@@ -506,9 +521,9 @@ def main():
                 battery_percent = (battery_percent / (upper_limit - lower_limit)) * 100
                 if battery_percent > 100:
                     battery_percent = 100
-                client.publish(belle_device_id + "/batteryPercent", int(battery_percent))
+                publish(client, belle_device_id + "/batteryPercent", int(battery_percent))
 
-                client.publish(belle_device_id + "/timestamp", res["timestamp"])
+                publish(client, belle_device_id + "/timestamp", res["timestamp"])
 
                 if res["report_type"] == "gps" and res.get("status") == "A":
                     current_pos = (res["latitude"], res["longitude"])
@@ -527,11 +542,11 @@ def main():
                     if last_pos is not None and ((datetime.now() - last_pos_time).total_seconds() < 600):
                         distance = geopy.distance.geodesic(last_pos, current_pos).km
 
-                    client.publish(belle_device_id + "/attributes", json.dumps(payload))
-                    client.publish(belle_device_id + "/speed", speed_knots)
-                    client.publish(belle_device_id + "/speedmph", speed_mph)
-                    client.publish(belle_device_id + "/course", to_float(res["course"]))
-                    client.publish(belle_device_id + "/distance", distance)
+                    publish(client, belle_device_id + "/attributes", json.dumps(payload))
+                    publish(client, belle_device_id + "/speed", speed_knots)
+                    publish(client, belle_device_id + "/speedmph", speed_mph)
+                    publish(client, belle_device_id + "/course", to_float(res["course"]))
+                    publish(client, belle_device_id + "/distance", distance)
 
                     last_pos = current_pos
                     last_pos_time = datetime.now()
@@ -540,8 +555,8 @@ def main():
                     # WiFi report: no fix. Expose the AP data, RSSI and status.
                     print("WiFi report (no position)...")
                     if res.get("rssi") is not None:
-                        client.publish(belle_device_id + "/rssi", res["rssi"])
-                    client.publish(
+                        publish(client, belle_device_id + "/rssi", res["rssi"])
+                    publish(client, 
                         belle_device_id + "/wifi",
                         json.dumps({
                             "status": res.get("status"),

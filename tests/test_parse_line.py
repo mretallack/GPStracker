@@ -14,6 +14,7 @@ from tracker import (
     build_discovery_configs,
     convert_speed,
     to_float,
+    publish,
 )
 
 
@@ -217,3 +218,38 @@ def test_distance_sensor_config():
     cfg = configs[topic]
     assert cfg["state_topic"] == "belletracker/distance"
     assert cfg["unit_of_measurement"] == "km"
+
+
+# --- publishing ------------------------------------------------------------
+
+class RecordingClient:
+    """Stands in for a paho client, recording what would be published."""
+
+    def __init__(self):
+        self.calls = []
+
+    def publish(self, topic, payload, retain=False):
+        self.calls.append({"topic": topic, "payload": payload, "retain": retain})
+
+
+def test_publish_is_retained_by_default():
+    """State must be retained, or HA has nothing to restore after a restart.
+
+    Unretained topics leave every Belle entity blank until the device's next
+    report, and a parked MT710 can be quiet for a long time.
+    """
+    client = RecordingClient()
+    publish(client, "belletracker/speed", 0.0)
+
+    assert len(client.calls) == 1
+    call = client.calls[0]
+    assert call["topic"] == "belletracker/speed"
+    assert call["payload"] == 0.0
+    assert call["retain"] is True
+
+
+def test_publish_can_opt_out_of_retention():
+    client = RecordingClient()
+    publish(client, "belletracker/speed", 0.0, retain=False)
+
+    assert client.calls[0]["retain"] is False
