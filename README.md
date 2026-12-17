@@ -96,6 +96,22 @@ A device field the MT710 leaves blank is published as `0`, never as an empty
 payload: Home Assistant ignores an empty payload and would keep showing the
 previous, stale value.
 
+## Re-announcing discovery
+
+Retained configs live in the broker. A broker restart without persistence
+drops them, and a tracker that announced only at startup never puts them
+back -- Home Assistant is left with "restored" placeholder entities showing
+`unavailable` until the tracker is restarted by hand. The server therefore
+re-announces every config in two cases:
+
+* on every MQTT (re)connect, which is what a broker restart produces
+* when Home Assistant publishes its birth message
+  (`homeassistant/status` = `online`)
+
+Both are idempotent: Home Assistant simply rebuilds the same entities. The
+SIM configs go out immediately; the packet-driven configs go out once the
+device IMEI is known (remembered from the first report).
+
 ## SIM polling (1NCE API)
 
 The NB-IoT SIM's state does not come from the device: it is polled from the
@@ -146,7 +162,8 @@ python3 -m venv venv
 
 # Tests
 
-`parse_line` and the discovery/helper functions are covered by a pytest suite
+`parse_line`, the discovery/helper functions and the discovery re-announce
+hooks are covered by a pytest suite
 built from real observed payloads (GPS, single/multi-AP WiFi, empty time/date,
 plug/unplug):
 
