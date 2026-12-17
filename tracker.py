@@ -692,10 +692,81 @@ def publish_discovery(client, imei):
         publish(client, topic, json.dumps(payload), retain=True)
 
 
+# ---------------------------------------------------------------------------
+# Discovery re-announce
+#
+# Home Assistant builds its entities from the retained discovery payloads, so
+# the broker must hold them. A broker restart without persistence drops them,
+# and nothing puts them back: this tracker announced once, at startup. Two
+# cheap, idempotent hooks close that hole --
+#
+#   * on every MQTT (re)connect, which is what a broker restart produces
+#   * on Home Assistant's own birth message ("homeassistant/status" = online),
+#     which HA publishes, retained, each time it starts
+#
+# The device IMEI is only known once its first report arrives, so it is
+# remembered as it comes in and re-used when the configs are re-sent.
+# ---------------------------------------------------------------------------
+
+HA_STATUS_TOPIC = f"{HA_PREFIX}/status"
+
+_imei_lock = threading.Lock()
+_last_imei = None
+
+
+def remember_imei(imei):
+    """Remember the device IMEI so a later re-announce can use it."""
+    global _last_imei
+    with _imei_lock:
+        _last_imei = imei
+
+
+def known_imei():
+    with _imei_lock:
+        return _last_imei
+
+
+def publish_all_discovery(client, imei=None):
+    """(Re)publish every discovery payload for this device, all retained.
+
+    The SIM configs need nothing from the device, so they always go out. The
+    packet-driven configs need the IMEI; without it they are skipped and the
+    normal first-report path publishes them instead.
+    """
+    publish_nce_discovery(client)
+    if imei is None:
+        imei = known_imei()
+    if imei:
+        publish_discovery(client, imei)
+
+
+def on_connect(client, userdata, flags, reason_code, properties=None):
+    """Re-announce discovery whenever we (re)connect to the broker.
+
+    A broker restart is the case that bit us: the retained configs vanish and
+    this client reconnects, so this is the moment to put them back. Idempotent
+    -- Home Assistant just rebuilds the same entities.
+    """
+    client.subscribe(HA_STATUS_TOPIC)
+    print(f"MQTT connected ({reason_code}); re-announcing discovery")
+    publish_all_discovery(client)
+
+
+def on_message(client, userdata, message):
+    """Act on Home Assistant's birth message."""
+    if message.topic != HA_STATUS_TOPIC:
+        return
+    if message.payload.decode(errors="replace") == "online":
+        print("Home Assistant is online; re-announcing discovery")
+        publish_all_discovery(client)
+
+
 def main():
     print("Starting Tracker")
 
     client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
+    client.on_connect = on_connect
+    client.on_message = on_message
     client.connect(
         CONFIG["mqtt"]["host"],
         CONFIG["mqtt"]["port"],
@@ -731,7 +802,9 @@ def main():
 
                 print("got " + str(res))
 
-                # publish HA discovery once we know the IMEI
+                # publish HA discovery once we know the IMEI; also remember it
+                # so a later re-announce (broker/HA restart) can resend it
+                remember_imei(res["IMEI"])
                 if not discovery_sent:
                     publish_discovery(client, res["IMEI"])
                     discovery_sent = True
